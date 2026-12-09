@@ -1,0 +1,63 @@
+# Publica en tu canal de Discord cada actualización nueva de Tweaks Optimizer Pro.
+# Se ejecuta sola al publicar un Release en GitHub (y también a mano desde la pestaña Actions).
+# Necesita el secreto DISCORD_WEBHOOK (la URL del webhook del canal). Opcional: DISCORD_MENCION (por ejemplo @everyone).
+name: Anunciar actualización en Discord
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  discord:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enviar el anuncio
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          MENCION: ${{ secrets.DISCORD_MENCION }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG_EVENTO: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK}" ]; then
+            echo "Falta el secreto DISCORD_WEBHOOK (Settings > Secrets and variables > Actions)."; exit 1
+          fi
+          if [ -n "${TAG_EVENTO}" ]; then
+            REL=$(gh api "repos/${REPO}/releases/tags/${TAG_EVENTO}")
+          else
+            REL=$(gh api "repos/${REPO}/releases/latest")
+          fi
+          TAG=$(jq -r '.tag_name' <<<"$REL")
+          CUERPO=$(jq -r '.body // ""' <<<"$REL")
+
+          # Las novedades salen del version.json firmado (lo mismo que ven tus clientes en el programa)
+          VERSION="${TAG#[vV]}"; NOTAS=""; OBLIGATORIA="false"
+          if DATOS=$(curl -sfL "https://github.com/${REPO}/releases/download/${TAG}/version.json" | jq -r '.datos'); then
+            VERSION=$(jq -r '.version // empty' <<<"$DATOS" || true); VERSION="${VERSION:-${TAG#[vV]}}"
+            NOTAS=$(jq -r '.notas // empty' <<<"$DATOS" || true)
+            OBLIGATORIA=$(jq -r '.obligatoria // false' <<<"$DATOS" || echo false)
+          fi
+          [ -z "$NOTAS" ] && NOTAS="$CUERPO"
+          [ -z "$NOTAS" ] && NOTAS="• Mejoras y correcciones."
+          NOTAS=$(printf '%s' "$NOTAS" | head -c 3500)
+
+          PIE="Abre Tweaks Optimizer Pro: te saldrá el aviso para actualizar con un clic."
+          [ "$OBLIGATORIA" = "true" ] && PIE="Actualización obligatoria: se instalará al abrir el programa."
+
+          jq -n --arg v "$VERSION" --arg n "$NOTAS" --arg p "$PIE" --arg m "${MENCION:-}" \
+            --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
+              content: $m,
+              allowed_mentions: {parse: ["everyone", "roles"]},
+              embeds: [{
+                title: ("🚀 Tweaks Optimizer Pro v" + $v),
+                description: ("**Novedades**\n" + $n),
+                color: 14686253,
+                footer: {text: $p},
+                timestamp: $t
+              }]
+            }' > mensaje.json
+
+          curl -sf -H "Content-Type: application/json" -d @mensaje.json "${WEBHOOK}"
+          echo "Anuncio de la v${VERSION} enviado a Discord."
